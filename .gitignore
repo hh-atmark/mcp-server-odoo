@@ -118,6 +118,7 @@ cython_debug/
 
 # Docs
 docs/_build/
+docs/SECURITY_AUDIT.md
 /site
 
 # Misc

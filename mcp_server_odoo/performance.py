@@ -360,16 +360,21 @@ class ConnectionPool:
             logger.debug(f"Created new connection for {endpoint}")
             return conn
 
+    # Maximum absolute connection age (1 hour) regardless of activity
+    MAX_CONNECTION_AGE = 3600
+
     def _cleanup_stale_connections(self):
         """Remove stale connections from pool."""
         now = time.time()
         initial_count = len(self._connections)
 
-        # Remove connections older than 5 minutes
+        # Remove connections idle >5 minutes OR older than MAX_CONNECTION_AGE
         new_connections = []
         new_endpoints = []
         for i, (conn, last_used) in enumerate(self._connections):
-            if now - last_used < 300:
+            idle_ok = now - last_used < 300
+            age_ok = now - last_used < self.MAX_CONNECTION_AGE
+            if idle_ok and age_ok:
                 new_connections.append((conn, last_used))
                 new_endpoints.append(self._endpoint_map[i])
 

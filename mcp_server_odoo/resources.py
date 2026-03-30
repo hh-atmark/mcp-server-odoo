@@ -5,6 +5,7 @@ standardized URIs using FastMCP decorators.
 """
 
 import json
+import re
 from typing import Any, Dict, List, Optional
 from urllib.parse import unquote
 
@@ -184,6 +185,8 @@ class OdooResourceHandler:
                     record_id_int = int(record_id)
                     if record_id_int <= 0:
                         raise ValueError("Record ID must be positive")
+                    if record_id_int > 2**31 - 1:
+                        raise ValueError("Record ID exceeds maximum value")
                 except ValueError as e:
                     raise ValidationError(
                         f"Invalid record ID '{record_id}': {e}", context=context
@@ -364,6 +367,12 @@ class OdooResourceHandler:
         try:
             # URL decode
             decoded = unquote(domain)
+
+            # Size limit to prevent DoS via large payloads
+            if len(decoded) > 10_000:
+                logger.warning(f"Domain parameter too long ({len(decoded)} chars), rejected")
+                return []
+
             # Parse JSON
             parsed = json.loads(decoded)
 
@@ -372,7 +381,7 @@ class OdooResourceHandler:
 
             return parsed
         except (json.JSONDecodeError, ValueError) as e:
-            logger.warning(f"Invalid domain parameter: {domain} - {e}")
+            logger.warning(f"Invalid domain parameter: {domain[:200]} - {e}")
             return []
 
     def _parse_fields(self, fields: Optional[str]) -> Optional[List[str]]:
@@ -424,6 +433,12 @@ class OdooResourceHandler:
             return 0
         return offset
 
+    # Valid order parameter pattern: field_name (asc|desc), ...
+    _ORDER_RE = re.compile(
+        r"^[a-zA-Z_][a-zA-Z0-9_]*(\s+(asc|desc|ASC|DESC))?"
+        r"(\s*,\s*[a-zA-Z_][a-zA-Z0-9_]*(\s+(asc|desc|ASC|DESC))?)*$"
+    )
+
     def _parse_order(self, order: Optional[str]) -> Optional[str]:
         """Parse and validate order parameter.
 
@@ -436,9 +451,15 @@ class OdooResourceHandler:
         if not order:
             return None
 
-        # Basic validation - just ensure it's not empty after stripping
         cleaned = order.strip()
-        return cleaned if cleaned else None
+        if not cleaned:
+            return None
+
+        if not self._ORDER_RE.match(cleaned):
+            logger.warning(f"Invalid order parameter rejected: {cleaned}")
+            return None
+
+        return cleaned
 
     def _format_search_results(
         self,

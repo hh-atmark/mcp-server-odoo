@@ -40,6 +40,22 @@ class OdooConfig:
     # YOLO mode configuration
     yolo_mode: str = "off"  # "off", "read", or "true"
 
+    def __repr__(self) -> str:
+        """Safe repr that masks sensitive fields."""
+        return (
+            f"OdooConfig(url={self.url!r}, "
+            f"api_key={'***' if self.api_key else None}, "
+            f"username={self.username!r}, "
+            f"password={'***' if self.password else None}, "
+            f"database={self.database!r}, "
+            f"yolo_mode={self.yolo_mode!r}, "
+            f"transport={self.transport!r})"
+        )
+
+    def __str__(self) -> str:
+        """Safe string representation that masks sensitive fields."""
+        return self.__repr__()
+
     def __post_init__(self):
         """Validate configuration after initialization."""
         # Validate URL
@@ -49,6 +65,22 @@ class OdooConfig:
         # Ensure URL format
         if not self.url.startswith(("http://", "https://")):
             raise ValueError("ODOO_URL must start with http:// or https://")
+
+        # Warn about insecure HTTP connections (except localhost)
+        if self.url.startswith("http://"):
+            from urllib.parse import urlparse
+
+            parsed = urlparse(self.url)
+            if parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+                import warnings
+
+                warnings.warn(
+                    f"ODOO_URL uses insecure HTTP for host '{parsed.hostname}'. "
+                    "Credentials will be transmitted in plaintext. "
+                    "Use HTTPS in production environments.",
+                    UserWarning,
+                    stacklevel=2,
+                )
 
         # Validate YOLO mode
         valid_yolo_modes = {"off", "read", "true"}
@@ -102,6 +134,17 @@ class OdooConfig:
         # Validate port
         if self.port <= 0 or self.port > 65535:
             raise ValueError("Port must be between 1 and 65535")
+
+        # Warn about binding to non-loopback addresses
+        if self.transport == "streamable-http" and self.host in ("0.0.0.0", "::"):
+            import warnings
+
+            warnings.warn(
+                f"Server is configured to bind to '{self.host}', which exposes it to all "
+                "network interfaces. Ensure appropriate firewall rules are in place.",
+                UserWarning,
+                stacklevel=2,
+            )
 
     @property
     def uses_api_key(self) -> bool:

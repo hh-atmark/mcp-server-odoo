@@ -190,6 +190,12 @@ def setup_logging(
         file_handler.setFormatter(formatter)
         root_logger.addHandler(file_handler)
 
+        # Restrict log file permissions to owner-only (Unix)
+        try:
+            os.chmod(file_path, 0o600)
+        except OSError:
+            pass  # Ignore on platforms that don't support chmod
+
     # Set specific loggers
     logging.getLogger("mcp_server_odoo").setLevel(numeric_level)
 
