@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -142,7 +143,13 @@ class AccessController:
                         "Session authentication failed: no session cookie returned"
                     )
 
-                self._session_id = match.group(1)
+                session_id = match.group(1)
+                # Validate session ID format (alphanumeric, common cookie chars)
+                if not re.match(r"^[a-zA-Z0-9_\-]+$", session_id):
+                    raise AccessControlError(
+                        "Session authentication failed: invalid session cookie format"
+                    )
+                self._session_id = session_id
 
                 # Verify the response indicates success (no JSON-RPC error)
                 data = json.loads(response.read().decode("utf-8"))
@@ -369,8 +376,8 @@ class AccessController:
         if cached is not None:
             return cached
 
-        # Make request
-        endpoint = self.MODEL_ACCESS_ENDPOINT.format(model=model)
+        # Make request (URL-encode model name to prevent injection)
+        endpoint = self.MODEL_ACCESS_ENDPOINT.format(model=urllib.parse.quote(model, safe=""))
         response = self._make_request(endpoint)
         data = response.get("data", {})
 
@@ -456,7 +463,9 @@ class AccessController:
         """
         allowed, error_msg = self.check_operation_allowed(model, operation)
         if not allowed:
+            logger.info(f"Access DENIED: {model}.{operation}")
             raise AccessControlError(error_msg or f"Access denied to {model}.{operation}")
+        logger.info(f"Access ALLOWED: {model}.{operation}")
 
     def filter_enabled_models(self, models: List[str]) -> List[str]:
         """Filter list of models to only include enabled ones.

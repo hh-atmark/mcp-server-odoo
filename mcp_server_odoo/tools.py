@@ -6,6 +6,7 @@ actions like creating, updating, or deleting records.
 """
 
 import json
+import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -21,6 +22,122 @@ from .error_handling import (
 from .error_sanitizer import ErrorSanitizer
 from .logging_config import get_logger, perf_logger
 from .odoo_connection import OdooConnection, OdooConnectionError
+
+# Valid Odoo model name pattern
+_MODEL_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_.]*$")
+
+# Valid order parameter pattern: field_name (asc|desc), ...
+_ORDER_RE = re.compile(
+    r"^[a-zA-Z_][a-zA-Z0-9_]*(\s+(asc|desc|ASC|DESC))?"
+    r"(\s*,\s*[a-zA-Z_][a-zA-Z0-9_]*(\s+(asc|desc|ASC|DESC))?)*$"
+)
+
+# Maximum length for domain/fields string input
+_MAX_INPUT_LENGTH = 10_000
+
+
+def _validate_model_name(model: str) -> None:
+    """Validate Odoo model name format.
+
+    Raises:
+        ValidationError: If model name is invalid
+    """
+    if not model or not _MODEL_NAME_RE.match(model):
+        raise ValidationError(
+            f"Invalid model name: '{model}'. Model names must start with a letter "
+            "and contain only letters, numbers, dots, and underscores."
+        )
+
+
+def _validate_order(order: Optional[str]) -> Optional[str]:
+    """Validate and sanitize order parameter.
+
+    Returns:
+        Validated order string or None
+
+    Raises:
+        ValidationError: If order format is invalid
+    """
+    if not order:
+        return None
+    cleaned = order.strip()
+    if not cleaned:
+        return None
+    if not _ORDER_RE.match(cleaned):
+        raise ValidationError(
+            f"Invalid order parameter: '{cleaned}'. "
+            "Expected format: 'field_name asc/desc, field_name asc/desc'"
+        )
+    return cleaned
+
+
+def _validate_domain_structure(domain: list) -> None:
+    """Validate that a parsed domain has valid structure.
+
+    Odoo domains are lists of either:
+    - 3-tuples/lists: (field, operator, value)
+    - String logical operators: '&', '|', '!'
+
+    Raises:
+        ValidationError: If domain structure is invalid
+    """
+    VALID_OPERATORS = {
+        "=", "!=", ">", ">=", "<", "<=",
+        "like", "ilike", "not like", "not ilike",
+        "=like", "=ilike",
+        "in", "not in",
+        "child_of", "parent_of",
+        "any", "not any",
+    }
+    VALID_LOGICAL = {"&", "|", "!"}
+
+    for item in domain:
+        if isinstance(item, str):
+            if item not in VALID_LOGICAL:
+                raise ValidationError(
+                    f"Invalid domain logical operator: '{item}'. "
+                    f"Must be one of: {', '.join(sorted(VALID_LOGICAL))}"
+                )
+        elif isinstance(item, (list, tuple)):
+            if len(item) != 3:
+                raise ValidationError(
+                    f"Invalid domain leaf: expected 3 elements (field, operator, value), "
+                    f"got {len(item)}: {item!r}"
+                )
+            field, operator, _value = item
+            if not isinstance(field, str):
+                raise ValidationError(
+                    f"Invalid domain field: expected string, got {type(field).__name__}"
+                )
+            if not isinstance(operator, str):
+                raise ValidationError(
+                    f"Invalid domain operator: expected string, got {type(operator).__name__}"
+                )
+            if operator.lower() not in VALID_OPERATORS:
+                raise ValidationError(
+                    f"Invalid domain operator: '{operator}'. "
+                    f"Must be one of: {', '.join(sorted(VALID_OPERATORS))}"
+                )
+        else:
+            raise ValidationError(
+                f"Invalid domain element: expected list/tuple or logical operator string, "
+                f"got {type(item).__name__}"
+            )
+
+
+def _normalize_python_to_json(s: str) -> str:
+    """Normalize Python-style syntax to valid JSON.
+
+    Handles single quotes → double quotes and True/False → true/false.
+    This is a best-effort conversion for common cases.
+    """
+    # Replace Python booleans with JSON booleans (word boundary match)
+    result = re.sub(r'\bTrue\b', 'true', s)
+    result = re.sub(r'\bFalse\b', 'false', result)
+    result = re.sub(r'\bNone\b', 'null', result)
+    # Replace single quotes with double quotes
+    result = result.replace("'", '"')
+    return result
 from .schemas import (
     CreateResult,
     DeleteResult,
@@ -570,6 +687,12 @@ class OdooToolHandler:
         """Handle search tool request."""
         try:
             with perf_logger.track_operation("tool_search", model=model):
+                # Validate model name format
+                _validate_model_name(model)
+
+                # Validate order parameter
+                order = _validate_order(order)
+
                 # Check model access
                 self.access_controller.validate_model_access(model, "read")
                 await self._ctx_info(ctx, f"Searching {model}...")
@@ -582,46 +705,43 @@ class OdooToolHandler:
                 parsed_domain = []
                 if domain is not None:
                     if isinstance(domain, str):
-                        # Parse string to list
+                        if len(domain) > _MAX_INPUT_LENGTH:
+                            raise ValidationError(
+                                f"Domain string too long ({len(domain)} chars). Maximum is {_MAX_INPUT_LENGTH}."
+                            )
+                        # Parse string to list — only accept valid JSON
                         try:
-                            # First try standard JSON parsing
                             parsed_domain = json.loads(domain)
                         except json.JSONDecodeError:
-                            # If that fails, try converting single quotes to double quotes
-                            # This handles Python-style domain strings
+                            # Try normalizing Python-style syntax to JSON
                             try:
-                                # Replace single quotes with double quotes for valid JSON
-                                # But be careful not to replace quotes inside string values
-                                json_domain = domain.replace("'", '"')
-                                # Also need to ensure Python True/False are lowercase for JSON
-                                json_domain = json_domain.replace("True", "true").replace(
-                                    "False", "false"
-                                )
+                                json_domain = _normalize_python_to_json(domain)
                                 parsed_domain = json.loads(json_domain)
                             except json.JSONDecodeError as e:
-                                # If both attempts fail, try evaluating as Python literal
-                                try:
-                                    import ast
-
-                                    parsed_domain = ast.literal_eval(domain)
-                                except (ValueError, SyntaxError):
-                                    raise ValidationError(
-                                        f"Invalid domain parameter. Expected JSON array or Python list, got: {domain[:100]}..."
-                                    ) from e
+                                raise ValidationError(
+                                    f"Invalid domain parameter. Expected JSON array, got: {domain[:100]}..."
+                                ) from e
 
                         if not isinstance(parsed_domain, list):
                             raise ValidationError(
                                 f"Domain must be a list, got {type(parsed_domain).__name__}"
                             )
-                        logger.debug(f"Parsed domain from string: {parsed_domain}")
                     else:
                         # Already a list
                         parsed_domain = domain
 
+                    # Validate domain structure
+                    if parsed_domain:
+                        _validate_domain_structure(parsed_domain)
+
                 # Handle fields parameter - can be string or list
                 parsed_fields = fields
                 if fields is not None and isinstance(fields, str):
-                    # Parse string to list
+                    if len(fields) > _MAX_INPUT_LENGTH:
+                        raise ValidationError(
+                            f"Fields string too long ({len(fields)} chars). Maximum is {_MAX_INPUT_LENGTH}."
+                        )
+                    # Parse string to list — only accept valid JSON
                     try:
                         parsed_fields = json.loads(fields)
                         if not isinstance(parsed_fields, list):
@@ -629,18 +749,17 @@ class OdooToolHandler:
                                 f"Fields must be a list, got {type(parsed_fields).__name__}"
                             )
                     except json.JSONDecodeError:
-                        # Try Python literal eval as fallback
+                        # Try normalizing Python-style syntax to JSON
                         try:
-                            import ast
-
-                            parsed_fields = ast.literal_eval(fields)
+                            json_fields = _normalize_python_to_json(fields)
+                            parsed_fields = json.loads(json_fields)
                             if not isinstance(parsed_fields, list):
                                 raise ValidationError(
                                     f"Fields must be a list, got {type(parsed_fields).__name__}"
                                 )
-                        except (ValueError, SyntaxError) as e:
+                        except json.JSONDecodeError as e:
                             raise ValidationError(
-                                f"Invalid fields parameter. Expected JSON array or Python list, got: {fields[:100]}..."
+                                f"Invalid fields parameter. Expected JSON array, got: {fields[:100]}..."
                             ) from e
 
                 # Set defaults
@@ -709,6 +828,9 @@ class OdooToolHandler:
         """Handle get record tool request."""
         try:
             with perf_logger.track_operation("tool_get_record", model=model):
+                # Validate model name format
+                _validate_model_name(model)
+
                 # Check model access
                 self.access_controller.validate_model_access(model, "read")
                 await self._ctx_info(ctx, f"Getting {model}/{record_id}...")
@@ -997,6 +1119,9 @@ class OdooToolHandler:
         """Handle create record tool request."""
         try:
             with perf_logger.track_operation("tool_create_record", model=model):
+                # Validate model name format
+                _validate_model_name(model)
+
                 # Check model access
                 self.access_controller.validate_model_access(model, "create")
                 await self._ctx_info(ctx, f"Creating record in {model}...")
@@ -1057,6 +1182,9 @@ class OdooToolHandler:
         """Handle update record tool request."""
         try:
             with perf_logger.track_operation("tool_update_record", model=model):
+                # Validate model name format
+                _validate_model_name(model)
+
                 # Check model access
                 self.access_controller.validate_model_access(model, "write")
                 await self._ctx_info(ctx, f"Updating {model}/{record_id}...")
@@ -1123,6 +1251,9 @@ class OdooToolHandler:
         """Handle delete record tool request."""
         try:
             with perf_logger.track_operation("tool_delete_record", model=model):
+                # Validate model name format
+                _validate_model_name(model)
+
                 # Check model access
                 self.access_controller.validate_model_access(model, "unlink")
                 await self._ctx_info(ctx, f"Deleting {model}/{record_id}...")

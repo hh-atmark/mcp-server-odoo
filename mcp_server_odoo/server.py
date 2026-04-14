@@ -68,7 +68,14 @@ class OdooMCPServer:
         async def health_check(request):
             from starlette.responses import JSONResponse
 
-            return JSONResponse(self.get_health_status())
+            return JSONResponse(
+                self.get_health_status(),
+                headers={
+                    "X-Content-Type-Options": "nosniff",
+                    "X-Frame-Options": "DENY",
+                    "Cache-Control": "no-store",
+                },
+            )
 
         @self.app.completion()
         async def handle_completion(ref, argument, context):

@@ -52,7 +52,7 @@ class OdooConnection:
             performance_manager: Optional performance manager for optimizations
         """
         self.config = config
-        self.timeout = timeout
+        self.timeout = min(timeout, 300)  # Cap timeout at 5 minutes
         self._url_components = self._parse_url(config.url)
 
         # Get appropriate endpoints based on mode
@@ -599,9 +599,9 @@ class OdooConnection:
             # Handle specific Odoo authentication errors
             fault_string = str(e.faultString).lower()
             if "access denied" in fault_string or "wrong login" in fault_string:
-                logger.warning(f"YOLO mode: Invalid credentials for user '{self.config.username}'")
+                logger.warning("YOLO mode: Authentication failed — invalid credentials")
             else:
-                logger.warning(f"YOLO mode: Authentication error: {e.faultString}")
+                logger.warning("YOLO mode: Authentication failed")
             return False
         except Exception as e:
             logger.error(f"YOLO mode: Unexpected authentication error: {e}")
@@ -889,8 +889,9 @@ class OdooConnection:
             kwargs["context"].setdefault("lang", self.config.locale)
 
         try:
-            # Log the operation
-            logger.debug(f"Executing {method} on {model} with args={args}, kwargs={kwargs}")
+            # Log the operation (without sensitive auth data)
+            safe_kwargs = {k: v for k, v in kwargs.items() if k != "password"}
+            logger.debug(f"Executing {method} on {model} with args_count={len(args)}, kwargs_keys={list(safe_kwargs.keys())}")
 
             # Execute via object proxy
             result = self.object_proxy.execute_kw(

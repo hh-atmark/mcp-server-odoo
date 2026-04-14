@@ -34,6 +34,11 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "pydantic>=2.0.0",
     "pydantic-settings>=2.0.0",
+    # Pinned transitive deps to fix known CVEs
+    "cryptography>=46.0.6",
+    "pyjwt>=2.12.0",
+    "python-multipart>=0.0.22",
+    "starlette>=0.49.1,<1.0.0",
 ]
 
 [project.urls]
